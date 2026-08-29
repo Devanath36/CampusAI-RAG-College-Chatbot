@@ -1,0 +1,6 @@
+{
+  "name": "CampusAI",
+  "description": "AI-powered college knowledge assistant delivering source-grounded answers across admissions, courses, exams, fees, scholarships, hostel, placements, and campus policies.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
