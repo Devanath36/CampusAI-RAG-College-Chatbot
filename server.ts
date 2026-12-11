@@ -1,6 +1,5 @@
 import express from "express";
 import path from "path";
-import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import multer from "multer";
 import { GoogleGenAI } from "@google/genai";
@@ -23,11 +22,9 @@ import {
 } from "./src/server/systemHealth.js";
 import { computeKnowledgeStatistics } from "./src/server/statistics.js";
 import { CAMPUS_CATEGORIES, normalizeCategory, detectQueryCategory } from "./src/server/categories.js";
+import { initializeDefaultKnowledgeBase } from "./src/server/seedData.js";
 
 dotenv.config();
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 
 // Configured credentials
 const STUDENT_LOGIN_EMAIL = process.env.STUDENT_LOGIN_EMAIL || "student@campus.edu";
@@ -720,6 +717,170 @@ async function startServer() {
   app.get("/api/documents", (req, res) => {
     const docList = documents.map(({ rawContent, chunks, ...rest }) => rest);
     res.json({ success: true, documents: docList });
+  });
+
+  // 2b. Dynamic Suggested Questions derived strictly from live indexed documents (no hard-coded fake questions)
+  app.get("/api/public/suggestions", (req, res) => {
+    const readyDocs = documents.filter((d) => d.status === "completed");
+    if (readyDocs.length === 0) {
+      return res.json({ success: true, suggestions: [] });
+    }
+
+    const extractTopicFromDoc = (doc: StoredDocument): string | null => {
+      if (Array.isArray(doc.extractedPages)) {
+        for (const page of doc.extractedPages) {
+          const sectionMatch = page.text.match(/^(?:SECTION|CHAPTER|ARTICLE|RULE)\s+[\d.A-Z]+[:.\s-]+([^\n]+)/im);
+          if (sectionMatch && sectionMatch[1]) {
+            const rawHeading = sectionMatch[1].replace(/\([^)]*\)/g, "").trim();
+            if (rawHeading.length >= 6 && rawHeading.length <= 90) {
+              return rawHeading
+                .toLowerCase()
+                .replace(/\bb\.tech\b/gi, "B.Tech")
+                .replace(/\bcse\b/gi, "CSE")
+                .replace(/\bcgpa\b/gi, "CGPA")
+                .replace(/\bieee\b/gi, "IEEE")
+                .replace(/\bnoc\b/gi, "NOC")
+                .replace(/\bugc\b/gi, "UGC");
+            }
+          }
+        }
+      }
+      return null;
+    };
+
+    const suggestions = readyDocs.slice(0, 6).map((doc, idx) => {
+      const topic = extractTopicFromDoc(doc);
+      const canonicalCategory = normalizeCategory(doc.category);
+      const question = topic
+        ? `What are the ${topic} guidelines in ${doc.title}?`
+        : `What key policies are covered in ${doc.title}?`;
+
+      return {
+        id: `dyn-sq-${doc.id}-${idx}`,
+        question,
+        category: canonicalCategory,
+        department: doc.department,
+        documentId: doc.id,
+        documentTitle: doc.title,
+      };
+    });
+
+    return res.json({ success: true, suggestions });
+  });
+
+  // 2c. Public Landing Page RAG Inquiry Endpoint (Read-only, zero fake answers)
+  app.post("/api/public/ask", async (req, res) => {
+    const startTime = Date.now();
+    try {
+      const { query, category } = req.body || {};
+      const activeQuery = typeof query === "string" ? query.trim() : "";
+
+      if (!activeQuery) {
+        return res.status(400).json({ success: false, error: "Please enter a question." });
+      }
+
+      if (documents.length === 0 || globalVectorStore.size() === 0) {
+        return res.json({
+          success: true,
+          query: activeQuery,
+          answer: "No institutional documents are currently indexed in the knowledge base. Please sign in as an administrator to upload college handbooks.",
+          sources: [],
+          detectedCategory: null,
+          latencyMs: Date.now() - startTime,
+          chunksSearched: 0,
+          isRefusal: true,
+        });
+      }
+
+      const ai = getGemini();
+      let queryVector: number[];
+      try {
+        queryVector = await generateEmbedding(activeQuery, ai);
+      } catch {
+        queryVector = await generateEmbedding(activeQuery, null);
+      }
+
+      const detected = detectQueryCategory(activeQuery);
+      const targetCategory = (typeof category === "string" && category !== "All" ? category : detected.category) || undefined;
+      const vectorResults = globalVectorStore.search(queryVector, 4, 0.25, targetCategory);
+
+      if (vectorResults.length === 0) {
+        return res.json({
+          success: true,
+          query: activeQuery,
+          answer: "I couldn't find this information in the available college knowledge base.",
+          sources: [],
+          detectedCategory: targetCategory || null,
+          latencyMs: Date.now() - startTime,
+          chunksSearched: globalVectorStore.size(),
+          isRefusal: true,
+        });
+      }
+
+      const sources = vectorResults.map((r, idx) => ({
+        id: `pub-src-${idx + 1}`,
+        documentId: r.chunk.documentId,
+        title: r.chunk.documentTitle,
+        page: `Page ${r.chunk.pageNumber}`,
+        pageNumber: r.chunk.pageNumber,
+        snippet: r.chunk.snippet,
+        category: normalizeCategory(r.chunk.category),
+        regulationCode: r.chunk.regulationCode,
+        relevance: r.score,
+      }));
+
+      let generatedAnswer = "";
+      if (ai) {
+        try {
+          const contextBlocks = vectorResults
+            .map((r, i) => `[EXCERPT ${i + 1}] (Document: "${r.chunk.documentTitle}", Section: ${r.chunk.regulationCode}, Page: ${r.chunk.pageNumber})\n${r.chunk.snippet}`)
+            .join("\n\n");
+
+          const genPromise = ai.models.generateContent({
+            model: "gemini-3.7-flash",
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  {
+                    text: `You are CampusAI, an official college knowledge assistant. Answer concisely and accurately using ONLY the verified college document excerpts below. If the answer is not in the excerpts, say "I couldn't find this information in the available college knowledge base."\n\nCONTEXT:\n${contextBlocks}\n\nQUESTION:\n${activeQuery}`,
+                  },
+                ],
+              },
+            ],
+          });
+          const timeoutPromise = new Promise((_, reject) =>
+            setTimeout(() => reject(new Error("Gemini timeout")), 4500)
+          );
+          const response: any = await Promise.race([genPromise, timeoutPromise]);
+          generatedAnswer = response?.text || "";
+        } catch (err) {
+          console.warn("Public ask Gemini fallback:", err);
+        }
+      }
+
+      if (!generatedAnswer) {
+        generatedAnswer = `According to ${vectorResults[0].chunk.documentTitle} (Page ${vectorResults[0].chunk.pageNumber}): ${vectorResults[0].chunk.snippet}`;
+      }
+
+      const isRefusal =
+        generatedAnswer.toLowerCase().includes("couldn't find") ||
+        generatedAnswer.toLowerCase().includes("not found in the available");
+
+      return res.json({
+        success: true,
+        query: activeQuery,
+        answer: generatedAnswer,
+        sources: isRefusal ? [] : sources,
+        detectedCategory: targetCategory || sources[0]?.category || null,
+        latencyMs: Date.now() - startTime,
+        chunksSearched: globalVectorStore.size(),
+        isRefusal,
+      });
+    } catch (err) {
+      console.error("Public ask error:", err);
+      return res.status(500).json({ success: false, error: "Unable to process your inquiry right now." });
+    }
   });
 
   // 3. Get specific document details with chunks
@@ -2830,6 +2991,13 @@ ${activeQuery}`,
 
   // Run real startup diagnostics
   await runStartupDiagnostics(getGemini());
+
+  // Initialize and index default official campus knowledge base documents
+  try {
+    await initializeDefaultKnowledgeBase(documents, getGemini());
+  } catch (seedErr) {
+    console.error("[Seed KB] Failed to seed default knowledge base:", seedErr);
+  }
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`CampusAI server running at http://0.0.0.0:${PORT}`);

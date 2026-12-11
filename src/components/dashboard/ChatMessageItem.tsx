@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Sparkles, 
   ThumbsUp, 
@@ -24,6 +24,9 @@ import { useTheme } from '../../context/ThemeContext';
 
 interface ChatMessageItemProps {
   message: ChatMessage;
+  animateTypewriter?: boolean;
+  onTypewriterComplete?: () => void;
+  onTypewriterProgress?: () => void;
   onInspectSource?: (source: SourceReference) => void;
   onSaveToggle?: (messageId: string) => void;
   onSaveAnswer?: (message: ChatMessage) => void;
@@ -48,6 +51,9 @@ const UNHELPFUL_TAGS = [
 
 export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
   message,
+  animateTypewriter = false,
+  onTypewriterComplete,
+  onTypewriterProgress,
   onInspectSource,
   onSaveToggle,
   onSaveAnswer,
@@ -66,6 +72,73 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
 
   const [showHowItWorks, setShowHowItWorks] = useState(false);
   const [expandedSourceId, setExpandedSourceId] = useState<string | null>(null);
+
+  // Typewriter reveal state for newly generated AI responses
+  const fullText = message.text || '';
+  const [visibleChars, setVisibleChars] = useState<number>(() =>
+    animateTypewriter && message.sender === 'ai' ? 0 : fullText.length
+  );
+
+  useEffect(() => {
+    if (!animateTypewriter || message.sender !== 'ai') {
+      setVisibleChars(fullText.length);
+      return;
+    }
+
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (prefersReducedMotion || fullText.length === 0) {
+      setVisibleChars(fullText.length);
+      onTypewriterComplete?.();
+      return;
+    }
+
+    setVisibleChars(0);
+
+    // Dynamic pacing: keeps short answers brisk (~1s) and longer answers readable (~2.5-3.5s max)
+    const totalLength = fullText.length;
+    const charsPerTick = Math.max(2, Math.min(8, Math.ceil(totalLength / 130)));
+    const tickIntervalMs = 18;
+    let current = 0;
+    let tickCount = 0;
+
+    const timer = window.setInterval(() => {
+      let next = Math.min(totalLength, current + charsPerTick);
+
+      // Avoid stopping right in the middle of a "**" bold token
+      if (next < totalLength && fullText[next - 1] === '*' && fullText[next] === '*') {
+        next = Math.min(totalLength, next + 1);
+      }
+
+      current = next;
+      setVisibleChars(current);
+      tickCount += 1;
+
+      if (tickCount % 6 === 0) {
+        onTypewriterProgress?.();
+      }
+
+      if (current >= totalLength) {
+        window.clearInterval(timer);
+        onTypewriterProgress?.();
+        onTypewriterComplete?.();
+      }
+    }, tickIntervalMs);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [message.id, fullText, animateTypewriter]);
+
+  const isTyping = animateTypewriter && message.sender === 'ai' && visibleChars < fullText.length;
+
+  const handleSkipTypewriter = () => {
+    setVisibleChars(fullText.length);
+    onTypewriterComplete?.();
+  };
 
   const handleCopy = () => {
     navigator.clipboard.writeText(message.text);
@@ -154,13 +227,14 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
   const isUnknown = message.isUnknownQuestion;
   const sourcesCount = message.sources?.length || 0;
 
-  // Format text with bolding & line breaks
-  const formatText = (content: string) => {
+  // Format text with bolding, line breaks, and optional inline typewriter cursor
+  const formatText = (content: string, showCursor: boolean) => {
     const lines = content.split('\n');
+    const lastLineIndex = lines.length - 1;
     return lines.map((line, idx) => {
       const parts = line.split(/(\*\*.*?\*\*)/g);
       return (
-        <p key={idx} className={line.trim() === '' ? 'h-2' : 'mb-2'}>
+        <p key={idx} className={line.trim() === '' && !(showCursor && idx === lastLineIndex) ? 'h-2' : 'mb-2'}>
           {parts.map((part, pIdx) => {
             if (part.startsWith('**') && part.endsWith('**')) {
               return (
@@ -171,10 +245,18 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
             }
             return part;
           })}
+          {showCursor && idx === lastLineIndex && (
+            <span
+              aria-hidden="true"
+              className="inline-block w-2 h-4 ml-1 align-middle bg-cyan-400 animate-pulse rounded-[1px]"
+            />
+          )}
         </p>
       );
     });
   };
+
+  const displayedText = isTyping ? fullText.slice(0, visibleChars) : fullText;
 
   return (
     <div className="flex items-start gap-3 max-w-3xl mr-auto animate-fadeIn group">
@@ -196,13 +278,26 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
                 ? 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20' 
                 : 'bg-blue-50 text-blue-700 border-blue-200'
             }`}>
-              Verified Grounded
+              {isTyping ? 'Generating...' : 'Verified Grounded'}
             </span>
           </div>
 
-          <span className={`text-[10px] font-mono ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-            {message.timestamp || 'Just now'}
-          </span>
+          <div className="flex items-center gap-2.5">
+            {isTyping && (
+              <button
+                type="button"
+                onClick={handleSkipTypewriter}
+                className={`text-[10px] font-mono underline cursor-pointer ${
+                  isDark ? 'text-cyan-400 hover:text-cyan-300' : 'text-blue-700 hover:text-blue-900'
+                }`}
+              >
+                Skip animation
+              </button>
+            )}
+            <span className={`text-[10px] font-mono ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+              {message.timestamp || 'Just now'}
+            </span>
+          </div>
         </div>
 
         {/* AI Answer Bubble */}
@@ -215,10 +310,10 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
               ? 'bg-[#0D1529] border-white/10 text-slate-200 shadow-lg'
               : 'bg-white border-slate-200 text-slate-800 shadow-sm'
         }`}>
-          {formatText(message.text)}
+          {formatText(displayedText, isTyping)}
 
           {/* If this is an Unknown Question Guardrail demonstration */}
-          {isUnknown && (
+          {!isTyping && isUnknown && (
             <div className={`mt-4 p-4 rounded-xl border space-y-3 font-mono text-xs ${
               isDark ? 'bg-black/40 border-amber-500/30 text-amber-200' : 'bg-amber-100/60 border-amber-300 text-amber-900'
             }`}>
@@ -245,7 +340,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
           )}
 
           {/* Answer grounded badge */}
-          {!isUnknown && sourcesCount > 0 && (
+          {!isTyping && !isUnknown && sourcesCount > 0 && (
             <div className={`mt-4 pt-3 border-t flex items-center justify-between text-xs font-mono ${
               isDark ? 'border-white/10' : 'border-slate-200'
             }`}>
@@ -321,8 +416,8 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
           </div>
         )}
 
-        {/* Source References Section */}
-        {!isUnknown && sourcesCount > 0 && (
+        {/* Source References Section (revealed once typewriter completes) */}
+        {!isTyping && !isUnknown && sourcesCount > 0 && (
           <div className="space-y-2 pt-1">
             <div className={`flex items-center justify-between text-xs font-mono ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
               <span className={`flex items-center gap-1.5 font-bold ${isDark ? 'text-slate-300' : 'text-slate-700'}`}>
@@ -447,7 +542,8 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
           </div>
         )}
 
-        {/* FEEDBACK & MESSAGE ACTIONS BAR */}
+        {/* FEEDBACK & MESSAGE ACTIONS BAR (revealed once typewriter completes) */}
+        {!isTyping && (
         <div className="pt-1 space-y-2">
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             {/* THUMBS-UP (HELPFUL) BUTTON */}
@@ -645,6 +741,7 @@ export const ChatMessageItem: React.FC<ChatMessageItemProps> = ({
             </div>
           )}
         </div>
+        )}
       </div>
     </div>
   );

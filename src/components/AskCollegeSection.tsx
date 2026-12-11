@@ -1,259 +1,502 @@
-import React, { useState } from 'react';
-import { Send, Mic, Sparkles, BookOpen, FileCheck, ArrowRight, CornerDownLeft, ShieldCheck, Check, RotateCcw, AlertCircle } from 'lucide-react';
-import { SUGGESTED_QUESTIONS } from '../data/campusContent';
-import { SuggestedQuestion } from '../types';
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  Send,
+  Mic,
+  MicOff,
+  BookOpen,
+  ArrowRight,
+  ShieldCheck,
+  RotateCcw,
+  AlertCircle,
+  Loader2,
+  FileText,
+} from 'lucide-react';
+import { useTheme } from '../context/ThemeContext';
+
+interface DynamicSuggestion {
+  id: string;
+  question: string;
+  category: string;
+  department: string;
+  documentId: string;
+  documentTitle: string;
+}
+
+interface PublicSource {
+  id: string;
+  documentId: string;
+  title: string;
+  page: string;
+  pageNumber: number;
+  snippet: string;
+  category: string;
+  regulationCode: string;
+  relevance: number;
+}
+
+interface AskCollegeResponse {
+  query: string;
+  answer: string;
+  sources: PublicSource[];
+  detectedCategory: string | null;
+  latencyMs: number;
+  chunksSearched: number;
+  isRefusal: boolean;
+}
 
 interface AskCollegeSectionProps {
-  onVoiceTrigger: () => void;
   onOpenFullChat: (initialQuery?: string) => void;
+  onInspectDocument?: (title: string, page: string) => void;
 }
 
 export const AskCollegeSection: React.FC<AskCollegeSectionProps> = ({
-  onVoiceTrigger,
-  onOpenFullChat
+  onOpenFullChat,
+  onInspectDocument,
 }) => {
+  const { theme } = useTheme();
+  const isDark = theme === 'dark';
+
   const [query, setQuery] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
-  const [simulatedAnswer, setSimulatedAnswer] = useState<{
-    query: string;
-    answer: string;
-    source: string;
-    page: string;
-    clause: string;
-  } | null>(null);
+  const [askError, setAskError] = useState<string | null>(null);
+  const [answerResult, setAnswerResult] = useState<AskCollegeResponse | null>(null);
+
+  // Real dynamic suggestions from indexed college documents
+  const [suggestions, setSuggestions] = useState<DynamicSuggestion[]>([]);
+  const [loadingSuggestions, setLoadingSuggestions] = useState(true);
+
+  // Real Web Speech API Voice Recognition state
+  const [isListening, setIsListening] = useState(false);
+  const [voiceMessage, setVoiceMessage] = useState<string | null>(null);
+  const recognitionRef = useRef<any>(null);
+
+  useEffect(() => {
+    let active = true;
+    const loadSuggestions = async () => {
+      try {
+        const res = await fetch('/api/public/suggestions');
+        if (!res.ok) throw new Error('Failed to load suggestions');
+        const data = await res.json();
+        if (active && data.success && Array.isArray(data.suggestions)) {
+          setSuggestions(data.suggestions);
+        }
+      } catch {
+        if (active) setSuggestions([]);
+      } finally {
+        if (active) setLoadingSuggestions(false);
+      }
+    };
+
+    loadSuggestions();
+    return () => {
+      active = false;
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // ignore cleanup error
+        }
+      }
+    };
+  }, []);
+
+  const executeLiveQuery = async (searchText: string) => {
+    const trimmed = searchText.trim();
+    if (!trimmed) return;
+
+    setIsProcessing(true);
+    setAskError(null);
+    setAnswerResult(null);
+
+    try {
+      const res = await fetch('/api/public/ask', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: trimmed }),
+      });
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Unable to retrieve answer from the knowledge base.');
+      }
+
+      setAnswerResult({
+        query: data.query,
+        answer: data.answer,
+        sources: Array.isArray(data.sources) ? data.sources : [],
+        detectedCategory: data.detectedCategory || null,
+        latencyMs: data.latencyMs || 0,
+        chunksSearched: data.chunksSearched || 0,
+        isRefusal: Boolean(data.isRefusal),
+      });
+    } catch (err: any) {
+      setAskError(err?.message || 'Unable to process your question right now.');
+    } finally {
+      setIsProcessing(false);
+    }
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!query.trim()) return;
-    runSimulatedSearch(query.trim());
+    if (!query.trim() || isProcessing) return;
+    executeLiveQuery(query);
   };
 
-  const handleSelectSuggested = (sq: SuggestedQuestion) => {
-    setQuery(sq.question);
-    runSimulatedSearch(sq.question);
-  };
-
-  const runSimulatedSearch = (q: string) => {
-    setIsProcessing(true);
-    setSimulatedAnswer(null);
-
-    setTimeout(() => {
-      // Generate authentic source-grounded response based on prompt context
-      let ans = 'Based on the institutional documentation, this inquiry is governed by the published campus academic and administrative regulations. All official guidelines and procedural steps must be followed through the student portal.';
-      let src = '[Institutional Academic Regulations Handbook — Regulation Code § 7.3]';
-      let pg = 'Page 42, Section 7';
-      let cl = '"Every registered student shall adhere to the statutory guidelines outlined in the institutional gazette approved by the Academic Council."';
-
-      const lower = q.toLowerCase();
-      if (lower.includes('attendance') || lower.includes('semester exam')) {
-        ans = 'According to Academic Regulations Section § 7.3(b), students must secure a minimum aggregate attendance of 75% across all registered theory and laboratory courses to qualify for the end-semester examinations. Medical condonations between 65% and 74.9% require a civil surgeon certificate submitted to the Academic Dean within 5 working days.';
-        src = '[Academic Regulations Handbook — Ordinance 7.3(b)]';
-        pg = 'Page 42, Clause 7.3';
-        cl = '"Clause 7.3(b): 75% minimum aggregate attendance required for semester exam eligibility. Condonation range: 65% - 74.9% with certified medical endorsement."';
-      } else if (lower.includes('hostel') || lower.includes('gate pass') || lower.includes('leave')) {
-        ans = 'According to the Campus Residential Code Section 4.12, overnight leave requests must be submitted through the resident portal at least 24 hours prior to departure. The request requires registered parent verification acknowledgment before the Resident Warden generates the e-gate clearance QR pass.';
-        src = '[Campus Residential Code & Hostel Manual — Section 4.12]';
-        pg = 'Page 19, Rule 12.1';
-        cl = '"Rule 12.1: Overnight leave requires digital parent confirmation and Warden authorization minimum 24 hours in advance."';
-      } else if (lower.includes('placement') || lower.includes('recruitment') || lower.includes('internship')) {
-        ans = 'Under the Training & Placement Cell Bylaws Article 6, students maintaining a minimum CGPA without active disciplinary backlogs are eligible for campus recruitment drives. Acceptance of a Tier-1 Dream Offer concludes active placement registration as per single-offer regulations.';
-        src = '[Placement Office Charter & Drive Protocol — Section 6.2]';
-        pg = 'Page 31, Article 6';
-        cl = '"Article 6.2: All registered eligible students must maintain 85% attendance in mandatory pre-placement training modules to retain drive eligibility."';
-      } else if (lower.includes('scholarship') || lower.includes('merit') || lower.includes('fee')) {
-        ans = 'The Institutional Merit-cum-Means Scholarship requires renewal documentation submitted within 30 days of odd-semester commencement. Students must maintain the stipulated minimum SGPA and submit certified family income tax certificates.';
-        src = '[Student Financial Aid & Scholarship Gazette — Rule 9]';
-        pg = 'Page 14, Regulation 9.4';
-        cl = '"Regulation 9.4: Merit renewals are reviewed annually based on academic progress and validated financial eligibility thresholds."';
-      } else if (lower.includes('library') || lower.includes('ieee') || lower.includes('book')) {
-        ans = 'Remote and on-campus digital access to IEEE Xplore, ScienceDirect, and ACM Digital Library is enabled via institutional single-sign-on credentials. Physical book loans permit up to 4 volumes for 14 calendar days with online renewal eligibility.';
-        src = '[Central Library Resource & Digital Access Handbook]';
-        pg = 'Page 8, Clause 3.1';
-        cl = '"Clause 3.1: All authenticated student ID credentials provide off-campus proxy access to subscribed digital journals."';
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      if (query.trim() && !isProcessing) {
+        executeLiveQuery(query);
       }
+    }
+  };
 
-      setSimulatedAnswer({
-        query: q,
-        answer: ans,
-        source: src,
-        page: pg,
-        clause: cl
-      });
-      setIsProcessing(false);
-    }, 600);
+  const handleSelectSuggestion = (sq: DynamicSuggestion) => {
+    setQuery(sq.question);
+    executeLiveQuery(sq.question);
+  };
+
+  const handleToggleVoiceInput = () => {
+    setVoiceMessage(null);
+
+    if (isListening && recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore stop failure
+      }
+      setIsListening(false);
+      return;
+    }
+
+    const SpeechRecognitionAPI =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+    if (!SpeechRecognitionAPI) {
+      setVoiceMessage('Voice recognition is not supported in this browser. Please type your question below.');
+      return;
+    }
+
+    try {
+      const recognition = new SpeechRecognitionAPI();
+      recognition.lang = 'en-US';
+      recognition.interimResults = true;
+      recognition.continuous = false;
+
+      recognition.onstart = () => {
+        setIsListening(true);
+        setVoiceMessage('Listening... Speak your college question now.');
+      };
+
+      recognition.onresult = (event: any) => {
+        let transcript = '';
+        for (let i = 0; i < event.results.length; i++) {
+          transcript += event.results[i][0].transcript;
+        }
+        setQuery(transcript.trimStart());
+      };
+
+      recognition.onerror = (event: any) => {
+        setIsListening(false);
+        if (event.error === 'not-allowed') {
+          setVoiceMessage('Microphone permission denied. Please enable microphone access or type your question.');
+        } else {
+          setVoiceMessage('Could not capture clear audio. Please try again or type your question.');
+        }
+      };
+
+      recognition.onend = () => {
+        setIsListening(false);
+        setVoiceMessage((prev) =>
+          prev?.startsWith('Listening') ? null : prev
+        );
+      };
+
+      recognitionRef.current = recognition;
+      recognition.start();
+    } catch {
+      setIsListening(false);
+      setVoiceMessage('Unable to start microphone input in this browser.');
+    }
   };
 
   return (
-    <section 
-      id="ask-college" 
-      className="py-20 bg-white border-b border-stone-300 relative overflow-hidden"
+    <section
+      id="ask-college"
+      className={`py-24 relative overflow-hidden border-t ${
+        isDark
+          ? 'bg-[#0A0F1D] border-white/10 text-slate-100'
+          : 'bg-slate-50 border-slate-200 text-slate-900'
+      }`}
     >
+      {/* Subtle ambient glow */}
+      <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[780px] h-[360px] bg-gradient-to-b from-cyan-500/10 via-blue-600/5 to-transparent rounded-full blur-[120px] pointer-events-none" />
+
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
-        
         {/* Section Header */}
-        <div className="text-center max-w-3xl mx-auto mb-10">
-          <div className="text-[11px] font-mono font-bold tracking-widest text-stone-500 uppercase border-l-2 border-stone-900 pl-2.5 inline-block mb-3">
-            03. INTERACTIVE INQUIRY
-          </div>
-          <h2 
+        <div className="text-center max-w-3xl mx-auto mb-10 space-y-3">
+          <p className={`text-xs font-mono uppercase tracking-widest ${isDark ? 'text-cyan-400' : 'text-blue-700'}`}>
+            Interactive College Inquiry
+          </p>
+          <h2
             id="ask-college-heading"
-            className="text-3xl sm:text-4xl font-bold text-stone-900 tracking-tight font-serif"
+            className={`text-3xl sm:text-4xl lg:text-5xl font-heading font-extrabold tracking-tight text-balance ${
+              isDark ? 'text-white' : 'text-slate-900'
+            }`}
           >
             Ask Your College
           </h2>
-          <p className="text-base text-stone-600 mt-2">
-            Ask any question regarding admissions, regulations, examinations, hostel rules, or scholarships. Experience instant, citation-backed answers.
+          <p className={`text-base sm:text-lg leading-relaxed ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+            Type or speak your question to search indexed institutional handbooks and receive citation-backed answers.
           </p>
         </div>
 
         {/* Large Interactive Question Area */}
-        <div className="bg-[#FAFAF9] rounded-xs border border-stone-300 shadow-xs p-5 sm:p-7">
-          
+        <div
+          className={`rounded-2xl border p-5 sm:p-8 transition-colors ${
+            isDark
+              ? 'bg-[#0E1629] border-white/10 shadow-2xl'
+              : 'bg-white border-slate-200 shadow-sm'
+          }`}
+        >
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="relative">
+              <label htmlFor="main-college-query-input" className="sr-only">
+                Ask anything about your college
+              </label>
               <textarea
                 id="main-college-query-input"
-                rows={3}
+                rows={4}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={handleKeyDown}
                 placeholder="Ask anything about your college..."
-                className="w-full bg-white text-stone-900 placeholder-stone-400 rounded-xs p-4 pr-24 text-base border border-stone-300 focus:border-stone-900 focus:outline-none transition-all resize-none shadow-xs"
+                className={`w-full rounded-xl p-4 sm:p-5 pr-36 text-base sm:text-lg leading-relaxed border focus:outline-none transition-colors resize-none ${
+                  isDark
+                    ? 'bg-[#070B14] text-white placeholder-slate-400 border-white/15 focus:border-cyan-400'
+                    : 'bg-slate-50 text-slate-900 placeholder-slate-400 border-slate-300 focus:border-blue-600'
+                }`}
               />
-              
-              <div className="absolute right-3 bottom-3 flex items-center gap-2">
-                {/* Voice / Mic Button */}
+
+              {/* Voice Microphone + Send Action Cluster */}
+              <div className="absolute right-3.5 bottom-3.5 flex items-center gap-2.5">
                 <button
                   type="button"
                   id="query-mic-btn"
-                  onClick={onVoiceTrigger}
-                  className="p-2.5 rounded-xs bg-stone-100 hover:bg-stone-200 text-stone-800 border border-stone-300 transition-all active:scale-95 focus:outline-none"
-                  title="Ask by Voice"
+                  onClick={handleToggleVoiceInput}
+                  aria-label={isListening ? 'Stop voice input' : 'Ask with voice microphone'}
+                  title={isListening ? 'Stop voice listening' : 'Speak your question'}
+                  className={`h-11 w-11 rounded-xl border flex items-center justify-center transition-all cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+                    isListening
+                      ? 'bg-rose-500/20 border-rose-400 text-rose-400'
+                      : isDark
+                        ? 'bg-slate-800/90 hover:bg-slate-700 border-white/10 text-cyan-400 hover:text-cyan-300'
+                        : 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-blue-700'
+                  }`}
                 >
-                  <Mic className="w-4 h-4 text-blue-700" />
+                  {isListening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
                 </button>
 
-                {/* Submit / Send Button */}
                 <button
                   type="submit"
                   id="query-send-btn"
                   disabled={!query.trim() || isProcessing}
-                  className="p-2.5 rounded-xs bg-stone-900 hover:bg-stone-800 text-white font-medium disabled:opacity-40 disabled:cursor-not-allowed transition-all active:scale-95 shadow-xs border border-stone-900 focus:outline-none flex items-center justify-center"
-                  title="Send Question"
+                  aria-label="Send question"
+                  className="h-11 px-5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-semibold text-sm shadow-lg shadow-cyan-500/20 disabled:opacity-45 disabled:cursor-not-allowed transition-all flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300"
                 >
                   {isProcessing ? (
-                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
                     <Send className="w-4 h-4" />
                   )}
+                  <span>Send</span>
                 </button>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-stone-500">
-              <span className="flex items-center gap-1.5 font-medium">
-                <ShieldCheck className="w-3.5 h-3.5 text-stone-900" />
-                Every response strictly cited from official institutional documentation.
+            {/* Voice status / Helper bar */}
+            <div className={`flex flex-wrap items-center justify-between gap-2 text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+              <span className="flex items-center gap-2">
+                <ShieldCheck className={`w-4 h-4 shrink-0 ${isDark ? 'text-cyan-400' : 'text-blue-700'}`} />
+                <span>Answers are retrieved strictly from verified institutional documents.</span>
               </span>
-              <span className="font-mono text-[11px] text-stone-500 hidden sm:inline-block">
-                Press Enter to run instant retrieval
-              </span>
+              {voiceMessage ? (
+                <span className={`font-medium ${isListening ? 'text-cyan-400' : 'text-amber-400'}`}>
+                  {voiceMessage}
+                </span>
+              ) : (
+                <span className="font-mono text-[11px] hidden sm:inline">
+                  Press Enter to search · Shift + Enter for new line
+                </span>
+              )}
             </div>
           </form>
 
-          {/* Suggested Question Placeholders */}
-          <div className="mt-6 pt-5 border-t border-stone-200">
-            <div className="text-xs font-mono uppercase tracking-wider text-stone-500 font-semibold mb-3 flex items-center justify-between">
-              <span>Suggested Institutional Inquiry Placeholders</span>
-              <span className="text-[10px] text-blue-700 font-normal uppercase">Click to try instant test</span>
+          {/* Suggested-Question Placeholders (Derived Dynamically from Indexed Documents) */}
+          <div className={`mt-7 pt-6 border-t ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
+            <div className="flex items-center justify-between gap-4 mb-3.5">
+              <span className={`text-xs font-mono uppercase tracking-wider font-semibold ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                Suggested Questions from Indexed Handbooks
+              </span>
+              <span className={`text-xs font-mono tabular-nums ${isDark ? 'text-slate-500' : 'text-slate-500'}`}>
+                {loadingSuggestions ? 'Loading...' : `${suggestions.length} topics available`}
+              </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {SUGGESTED_QUESTIONS.map((sq) => (
-                <button
-                  key={sq.id}
-                  type="button"
-                  onClick={() => handleSelectSuggested(sq)}
-                  className="text-left p-3 rounded-xs bg-white hover:bg-stone-50 border border-stone-200 hover:border-stone-400 transition-all text-xs group flex flex-col justify-between shadow-xs"
-                >
-                  <span className="text-stone-800 group-hover:text-stone-950 font-medium line-clamp-2 leading-relaxed">
-                    {sq.question}
-                  </span>
-                  <div className="mt-2.5 flex items-center justify-between text-[10px] font-mono text-stone-500">
-                    <span className="px-1.5 py-0.5 rounded-xs bg-stone-100 border border-stone-200 text-stone-700 font-semibold uppercase">
-                      {sq.domain}
+            {loadingSuggestions ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {[1, 2, 3].map((n) => (
+                  <div
+                    key={n}
+                    className={`h-24 rounded-xl border animate-pulse ${
+                      isDark ? 'bg-slate-900/60 border-white/5' : 'bg-slate-100 border-slate-200'
+                    }`}
+                  />
+                ))}
+              </div>
+            ) : suggestions.length === 0 ? (
+              <div
+                className={`p-4 rounded-xl border text-sm flex items-center gap-3 ${
+                  isDark
+                    ? 'bg-slate-900/50 border-white/10 text-slate-400'
+                    : 'bg-slate-50 border-slate-200 text-slate-600'
+                }`}
+              >
+                <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>No institutional documents are currently indexed. Upload handbooks in the Admin Console to generate topic suggestions.</span>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {suggestions.map((sq) => (
+                  <button
+                    key={sq.id}
+                    type="button"
+                    onClick={() => handleSelectSuggestion(sq)}
+                    className={`text-left p-4 rounded-xl border transition-all flex flex-col justify-between gap-3 group cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+                      isDark
+                        ? 'bg-[#070B14]/70 hover:bg-[#111A30] border-white/10 hover:border-cyan-500/40'
+                        : 'bg-slate-50 hover:bg-white border-slate-200 hover:border-blue-400'
+                    }`}
+                  >
+                    <span className={`text-sm font-medium leading-snug line-clamp-2 ${
+                      isDark ? 'text-slate-200 group-hover:text-white' : 'text-slate-800 group-hover:text-slate-950'
+                    }`}>
+                      {sq.question}
                     </span>
-                    <ArrowRight className="w-3 h-3 text-stone-400 group-hover:text-stone-900 group-hover:translate-x-0.5 transition-all" />
-                  </div>
-                </button>
-              ))}
-            </div>
+
+                    <div className={`flex items-center justify-between gap-2 text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                      <span className="truncate">
+                        {sq.category} <span aria-hidden="true">·</span> {sq.documentTitle}
+                      </span>
+                      <ArrowRight className={`w-3.5 h-3.5 shrink-0 transition-transform group-hover:translate-x-0.5 ${
+                        isDark ? 'text-cyan-400' : 'text-blue-700'
+                      }`} />
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
-          {/* Interactive Simulated Answer Response Preview */}
-          {simulatedAnswer && (
-            <div className="mt-6 pt-6 border-t border-stone-300 animate-fadeIn">
-              <div className="bg-white rounded-xs p-5 border border-stone-300 shadow-xs space-y-4">
-                
-                {/* Header */}
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2 text-xs font-mono text-blue-700 font-bold uppercase">
-                    <Sparkles className="w-4 h-4 text-blue-700" />
-                    <span>SYNTHESIZED GROUNDED RESPONSE</span>
-                  </div>
-                  <span className="text-[11px] font-mono px-2 py-0.5 rounded-xs bg-stone-100 border border-stone-300 text-stone-800 font-semibold flex items-center gap-1">
-                    <Check className="w-3 h-3 text-stone-900" />
-                    Document Verified
-                  </span>
-                </div>
-
-                {/* Answer Text */}
-                <p className="text-sm sm:text-base text-stone-900 leading-relaxed font-normal">
-                  {simulatedAnswer.answer}
-                </p>
-
-                {/* Grounding Source Citation Box */}
-                <div className="p-3.5 rounded-xs bg-stone-50 border border-stone-200 text-xs space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-stone-800">
-                    <span className="font-semibold text-stone-900 flex items-center gap-1.5">
-                      <BookOpen className="w-3.5 h-3.5 text-blue-700" />
-                      {simulatedAnswer.source}
-                    </span>
-                    <span className="font-mono text-stone-700 text-[11px] px-2 py-0.5 rounded-xs bg-white border border-stone-200 font-bold">
-                      {simulatedAnswer.page}
-                    </span>
-                  </div>
-                  <div className="p-2 rounded-xs bg-white border-l-2 border-stone-900 text-stone-600 text-[11px] italic leading-relaxed">
-                    {simulatedAnswer.clause}
-                  </div>
-                </div>
-
-                {/* Action Buttons */}
-                <div className="flex items-center justify-between pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setSimulatedAnswer(null)}
-                    className="text-xs text-stone-500 hover:text-stone-900 flex items-center gap-1 uppercase font-semibold"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    Clear Response
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onOpenFullChat(simulatedAnswer.query)}
-                    className="text-xs font-bold uppercase tracking-wider text-blue-700 hover:text-blue-900 flex items-center gap-1 group"
-                  >
-                    <span>Open full conversation thread</span>
-                    <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-1" />
-                  </button>
-                </div>
-
-              </div>
+          {/* Error Display */}
+          {askError && (
+            <div className="mt-6 p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-sm flex items-center gap-2.5">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{askError}</span>
             </div>
           )}
 
-        </div>
+          {/* Live Grounded Answer Preview */}
+          {answerResult && (
+            <div className={`mt-7 pt-6 border-t space-y-4 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className={`text-xs font-mono uppercase tracking-wider font-semibold ${
+                  answerResult.isRefusal
+                    ? 'text-amber-400'
+                    : isDark ? 'text-cyan-400' : 'text-blue-700'
+                }`}>
+                  {answerResult.isRefusal ? 'Knowledge Boundary Notice' : 'Verified Grounded Answer'}
+                </div>
+                <div className={`text-xs font-mono tabular-nums flex items-center gap-2 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  {answerResult.detectedCategory && (
+                    <>
+                      <span>{answerResult.detectedCategory}</span>
+                      <span aria-hidden="true">·</span>
+                    </>
+                  )}
+                  <span>{answerResult.chunksSearched} chunks searched</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{answerResult.latencyMs}ms</span>
+                </div>
+              </div>
 
+              <div className={`text-sm sm:text-base leading-relaxed whitespace-pre-line ${isDark ? 'text-slate-100' : 'text-slate-800'}`}>
+                {answerResult.answer}
+              </div>
+
+              {/* Grounded Source References */}
+              {answerResult.sources.length > 0 && (
+                <div className={`pt-4 border-t space-y-2.5 ${isDark ? 'border-white/10' : 'border-slate-200'}`}>
+                  <div className={`text-xs font-mono uppercase tracking-wider font-semibold ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                    Referenced College Documents
+                  </div>
+                  <div className="divide-y divide-white/10">
+                    {answerResult.sources.slice(0, 3).map((src) => (
+                      <button
+                        key={src.id}
+                        type="button"
+                        onClick={() => onInspectDocument && onInspectDocument(src.title, src.page)}
+                        className={`w-full py-2.5 px-2 text-left flex items-center justify-between gap-4 rounded-lg transition-colors cursor-pointer ${
+                          isDark ? 'hover:bg-white/5' : 'hover:bg-slate-100'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <FileText className={`w-4 h-4 shrink-0 ${isDark ? 'text-cyan-400' : 'text-blue-700'}`} />
+                          <span className={`text-sm font-medium truncate ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
+                            {src.title}
+                          </span>
+                        </div>
+                        <div className={`text-xs font-mono tabular-nums shrink-0 flex items-center gap-2 ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                          <span>{src.page}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{src.relevance}% match</span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Footer Actions */}
+              <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setAnswerResult(null)}
+                  className={`text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                    isDark ? 'text-slate-400 hover:text-white' : 'text-slate-500 hover:text-slate-900'
+                  }`}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Clear Response</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onOpenFullChat(answerResult.query)}
+                  className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isDark
+                      ? 'bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30'
+                      : 'bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200'
+                  }`}
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Continue in Full Chat</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     </section>
   );

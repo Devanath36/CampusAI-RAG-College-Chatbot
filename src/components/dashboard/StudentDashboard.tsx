@@ -54,6 +54,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
   // RAG In-Flight loading & visualizer states
   const [isRetrieving, setIsRetrieving] = useState(false);
   const [currentRetrievalQuery, setCurrentRetrievalQuery] = useState('');
+  const [typingMessageId, setTypingMessageId] = useState<string | null>(null);
   
   // Source viewer & Settings modal states
   const [selectedSource, setSelectedSource] = useState<SourceReference | null>(null);
@@ -183,6 +184,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
   // Start new blank conversation
   const handleNewConversation = () => {
+    setTypingMessageId(null);
     const newThreadId = `thread-${Date.now()}`;
     const newThread: ConversationThread = {
       id: newThreadId,
@@ -201,6 +203,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
   // Select conversation thread
   const handleSelectThread = (threadId: string) => {
+    setTypingMessageId(null);
     setActiveThreadId(threadId);
     setActiveTab('chat');
   };
@@ -408,6 +411,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
 
       const finalMessages = [...updatedMessagesWithUser, aiMessage];
 
+      setTypingMessageId(aiMessage.id);
       setConversations((prev) =>
         prev.map((t) =>
           t.id === targetThreadId
@@ -456,6 +460,7 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
         sources: [],
       };
 
+      setTypingMessageId(fallbackAiMessage.id);
       setConversations((prev) =>
         prev.map((t) =>
           t.id === targetThreadId
@@ -748,6 +753,13 @@ export const StudentDashboard: React.FC<StudentDashboardProps> = ({
                       <ChatMessageItem
                         key={message.id}
                         message={message}
+                        animateTypewriter={message.id === typingMessageId}
+                        onTypewriterComplete={() =>
+                          setTypingMessageId((prev) => (prev === message.id ? null : prev))
+                        }
+                        onTypewriterProgress={() =>
+                          messagesEndRef.current?.scrollIntoView({ behavior: 'auto' })
+                        }
                         onInspectSource={handleInspectSource}
                         onSaveAnswer={handleSaveAnswer}
                         onFeedback={handleFeedback}

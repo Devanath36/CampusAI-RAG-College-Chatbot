@@ -9,10 +9,12 @@ import { SystemStatusProvider } from './context/SystemStatusContext';
 import { Navbar } from './components/Navbar';
 import { HeroSection } from './components/HeroSection';
 import { CapabilityStrip } from './components/CapabilityStrip';
+import { AskCollegeSection } from './components/AskCollegeSection';
 import { ProblemSolutionSection } from './components/ProblemSolutionSection';
 import { HowItWorksSection } from './components/HowItWorksSection';
 import { AboutSection } from './components/AboutSection';
 import { FeatureGridSection } from './components/FeatureGridSection';
+import { StudentExperienceSection } from './components/StudentExperienceSection';
 import { KnowledgeBasePreviewSection } from './components/KnowledgeBasePreviewSection';
 import { UnknownQuestionSection } from './components/UnknownQuestionSection';
 import { EcosystemSection } from './components/EcosystemSection';
@@ -225,6 +227,12 @@ function AppContent() {
           onSelectCategory={handleSelectCapability}
         />
 
+        {/* Ask Your College Interactive Inquiry Section */}
+        <AskCollegeSection
+          onOpenFullChat={(initialQ) => handleStartChat(initialQ)}
+          onInspectDocument={handleInspectDocument}
+        />
+
         {/* Problem -> Solution Section */}
         <ProblemSolutionSection
           onTryCampusAI={() => handleStartChat()}
@@ -239,6 +247,11 @@ function AppContent() {
         {/* Feature Grid */}
         <FeatureGridSection
           onFeatureClick={(featureTitle) => handleStartChat(`Explain official policy for ${featureTitle}`)}
+        />
+
+        {/* Student Experience Product Showcase */}
+        <StudentExperienceSection
+          onStartChat={(q) => handleStartChat(q)}
         />
 
         {/* Knowledge Base Preview */}

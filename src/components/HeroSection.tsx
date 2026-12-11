@@ -160,20 +160,21 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
               <button
                 type="button"
                 id="hero-primary-cta"
-                onClick={() => onStartChat(currentSnippet.studentText)}
-                className="w-full sm:w-auto px-7 py-4 rounded-xl bg-gradient-to-r from-cyan-500 via-blue-600 to-purple-600 hover:from-cyan-400 hover:to-purple-500 text-white font-bold text-base shadow-xl shadow-cyan-500/25 hover:shadow-cyan-500/40 hover:scale-[1.02] active:scale-[0.98] transition-all flex items-center justify-center gap-3 group focus:outline-none focus:ring-2 focus:ring-cyan-400"
+                onClick={() => onStartChat(chatInput.trim() || undefined)}
+                className="w-full sm:w-auto px-8 py-4 rounded-xl bg-gradient-to-r from-cyan-400 via-blue-500 to-indigo-600 hover:from-cyan-300 hover:via-blue-400 hover:to-indigo-500 text-white font-bold text-base tracking-tight shadow-[0_0_32px_rgba(34,211,238,0.35)] hover:shadow-[0_0_42px_rgba(34,211,238,0.55)] ring-1 ring-white/25 hover:scale-[1.02] active:scale-[0.98] transition-all flex items-center justify-center gap-3 group focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <span>Start Asking</span>
-                <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-1" />
+                <MessageSquare className="w-5 h-5 text-white shrink-0" />
+                <span>Start Chat</span>
+                <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-1 shrink-0" />
               </button>
 
               <button
                 type="button"
                 id="hero-secondary-cta"
                 onClick={onExploreKnowledge}
-                className="w-full sm:w-auto px-6 py-4 rounded-xl glass-panel text-slate-200 hover:text-white hover:border-cyan-500/40 font-semibold text-base transition-all flex items-center justify-center gap-2.5 focus:outline-none focus:ring-2 focus:ring-slate-400"
+                className="w-full sm:w-auto px-6 py-4 rounded-xl glass-panel text-slate-200 hover:text-white hover:border-cyan-500/40 font-semibold text-base transition-all flex items-center justify-center gap-2.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <BookOpen className="w-4 h-4 text-cyan-400" />
+                <BookOpen className="w-4 h-4 text-cyan-400 shrink-0" />
                 <span>Explore Knowledge Base</span>
               </button>
             </div>
